@@ -1,0 +1,18 @@
+version = "1.0"
+
+[metadata]
+author_name = "PitWall-MCP FDE"
+difficulty = "hard"
+category = "f1-telemetry-engineering"
+tags = ["agno", "mcp", "pandas", "sandbox"]
+
+[verifier]
+timeout_sec = 120.0
+
+[agent]
+timeout_sec = 180.0
+
+[environment]
+build_timeout_sec = 900.0
+cpus = 2
+memory_mb = 2048

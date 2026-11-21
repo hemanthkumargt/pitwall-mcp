@@ -1,0 +1,20 @@
+services:
+  backend:
+    build: .
+    ports: ["8000:8000"]
+    env_file: [{ path: .env, required: false }]
+    environment:
+      MOCK_LLM: ${MOCK_LLM:-true}
+      STREAM_PACE_S: ${STREAM_PACE_S:-0.3}
+      CORS_ORIGINS: "*"
+  mcp:
+    build: .
+    command: ["python", "-m", "backend.mcp_server", "--http"]
+    ports: ["8001:8001"]
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports: ["3000:3000"]
+    depends_on: [backend]
