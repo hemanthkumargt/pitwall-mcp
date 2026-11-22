@@ -5,3 +5,4 @@ node_modules
 .next
 data/fixtures
 harbor_eval/results.json
+jobs/
