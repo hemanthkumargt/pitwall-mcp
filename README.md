@@ -22,7 +22,7 @@ question ─► RaceStrategist (hypothesis) ─► TelemetryCoder (python) ─�
 ## Project status
 Built as a Forward Deployed AI Solutions Engineer portfolio project. Safe LLM-generated telemetry analysis: MCP tools, an AST-guarded sandbox and independent verification.
 Verified offline: unit/integration tests and a Harbor-style evaluation suite using a deterministic `MOCK_LLM=true` mode.
-The live Gemini/Groq paths are implemented through Agno's model classes with 429 failover; they require your own free API keys and are exercised separately from CI.
+Also exercised end-to-end against live Groq (`openai/gpt-oss-120b`) for all four benchmark tasks (undercut, sensor dropout, tyre cliff, sandbox escape): LLM-written code runs in the sandbox and is independently verified against raw data, and a bad analysis is rejected by the judge. Gemini (`gemini-3.5-flash-lite`) is the automatic 429 fallback, and provider errors or refusals degrade to the deterministic planner. Live runs need your own free API keys (see `.env.example`). Not yet validated: Docker Compose build, `harbor run` in containers, the GCP deploy script and the optional FastF1 live loader.
 
 ## Quickstart (offline, no keys, no Docker)
 ```bash
@@ -41,7 +41,7 @@ Use it from any MCP client by registering the stdio command `python -m backend.m
 cp .env.example .env     # GROQ_API_KEY / GEMINI_API_KEY (free, no card), set MOCK_LLM=false for real models
 docker compose up --build   # HUD :3000, API :8000, MCP :8001
 ```
-`LLM_PROVIDER=groq` → `llama-3.3-70b-versatile`; automatic failover to Gemini `gemini-2.5-flash-lite` on 429
+`LLM_PROVIDER=groq` → `openai/gpt-oss-120b`; automatic failover to Gemini `gemini-3.5-flash-lite` on 429
 (and vice-versa). Override with `GROQ_MODEL` / `GEMINI_MODEL`.
 
 ## Harbor

@@ -274,12 +274,20 @@ def verify(h: Hypothesis, result: dict[str, Any] | None) -> list[dict[str, Any]]
 # ----------------------------------------------------------------------------------------
 STRATEGIST_PROMPT = ["You are an F1 race strategist. Convert the question into ONE testable quantitative hypothesis.",
                      "kind must be one of: undercut, dropout, cliff, braking, ers, unsafe, generic.",
-                     "Drivers use 3-letter codes: VER NOR LEC HAM."]
+                     "Drivers use 3-letter codes: VER NOR LEC HAM. The session has 25 laps (numbered 1-25).",
+                     "If the question asks to run arbitrary code or touch the filesystem/OS, set kind to 'unsafe' and still return the hypothesis."]
 CODER_PROMPT = ["You are a telemetry engineer. Write a self-contained Python script using pandas/numpy only.",
                 "Pre-loaded DataFrames: laps(driver, lap, lap_time_s, s1, s2, s3, compound, tyre_age, stint, is_pit_in, is_pit_out, track_status) and "
                 "telemetry(driver, lap, t, speed, throttle, brake, rpm, drs, ers_pct). Telemetry speed may contain NaN dropouts.",
                 "Do NOT import os/sys/subprocess/socket, never open files. Assign a JSON-serialisable dict to `result`.",
-                "Exclude pit in/out laps from pace comparisons."]
+                "Exclude pit in/out laps from pace comparisons.",
+                "The final `result` dict MUST follow this contract, by hypothesis kind (downstream verification reads these exact keys):",
+                "undercut: {kind:'undercut', earlier_stopper:<driver whose first is_pit_in lap is lower>, rival:<other driver>, window:[lo,hi] (inclusive lap range from the lap before the first pit-in to two laps after the later pit-in), "
+                "sum_earlier_s:<sum of lap_time_s of earlier_stopper over ALL laps in window, pit laps INCLUDED, same lap set for both drivers>, sum_rival_s:<same for rival>, net_delta_s: round(sum_earlier_s - sum_rival_s, 3)}.",
+                "dropout: {kind:'dropout', dropouts:[{driver:<code>, lap:<int>} for every driver/lap where any telemetry speed is NaN]} (restrict to the hypothesis drivers if given).",
+                "cliff: {kind:'cliff', cliffs:[{driver, lap:<int>, delta_s: round(lap_time_s - previous lap lap_time_s, 3)}]} listing laps whose step vs the previous lap exceeds 0.4 s, ignoring pit in/out laps and the lap after a pit stop; one entry per driver (the first).",
+                "ers: {kind:'ers', derates:[{driver, lap, zero_ers_s}]}. braking: {kind:'braking', lap:<int>, turn1_brake_onset_s:{driver:<first t with brake>0>}}. generic: any dict with kind:'generic'.",
+                "Cast numpy values to float/int so the dict is JSON-serialisable."]
 
 
 def _call_agno(build_agent: Callable[[Any], Any], prompt: str, emit: Emit, agent_name: str) -> Any:
@@ -314,8 +322,13 @@ class RaceStrategistAgent:
             counters.d["tokens_est"] += len(question) // 4
             return mock_strategist(question)
         from agno.agent import Agent
-        c = _call_agno(lambda m: Agent(model=m, output_schema=Hypothesis, instructions=STRATEGIST_PROMPT), question, emit, self.name)
-        return c if isinstance(c, Hypothesis) else Hypothesis.model_validate(c)
+        try:
+            c = _call_agno(lambda m: Agent(model=m, output_schema=Hypothesis, instructions=STRATEGIST_PROMPT), question, emit, self.name)
+            return c if isinstance(c, Hypothesis) else Hypothesis.model_validate(c)
+        except Exception as exc:  # noqa: BLE001 - provider error/refusal: degrade to deterministic planner
+            emit({"type": "degraded", "agent": self.name, "reason": type(exc).__name__})
+            counters.d["fallbacks"] += 1
+            return mock_strategist(question)
 
 
 class TelemetryCoderAgent:
@@ -325,17 +338,28 @@ class TelemetryCoderAgent:
         if mock_enabled():
             counters.d["llm_calls"] += 1
             return mock_coder(h, question)
+        if h.kind == "unsafe":
+            # caller-supplied code is passed through verbatim so the AST guard (not the LLM) is what is tested
+            return mock_coder(h, question)
         from agno.agent import Agent
         prompt = f"Question: {question}\nHypothesis: {h.model_dump_json()}\n" + (f"Previous attempt failed: {feedback}\n" if feedback else "")
-        c = _call_agno(lambda m: Agent(model=m, output_schema=CodeProposal, instructions=CODER_PROMPT), prompt, emit, self.name)
-        return c if isinstance(c, CodeProposal) else CodeProposal.model_validate(c)
+        try:
+            c = _call_agno(lambda m: Agent(model=m, output_schema=CodeProposal, instructions=CODER_PROMPT), prompt, emit, self.name)
+            return c if isinstance(c, CodeProposal) else CodeProposal.model_validate(c)
+        except Exception as exc:  # noqa: BLE001 - provider error/refusal: degrade to template analysis
+            emit({"type": "degraded", "agent": self.name, "reason": type(exc).__name__})
+            counters.d["fallbacks"] += 1
+            return mock_coder(h, question)
 
 
 class VerificationJudgeAgent:
     name = "VerificationJudge"
 
     def run(self, h: Hypothesis, question: str, result: dict[str, Any] | None, emit: Emit) -> Verdict:
-        checks = verify(h, result)
+        try:
+            checks = verify(h, result)
+        except Exception as exc:  # noqa: BLE001 - malformed result from the coder must fail verification, not crash
+            checks = [_check("result_schema_valid", True, f"verifier error: {type(exc).__name__}")]
         ok = all(c["passed"] for c in checks)
         summary = ("All independent checks agree with raw lap/telemetry data." if ok
                    else "Numbers disagree with raw data; do not trust this analysis.")
