@@ -13,7 +13,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, Field
 
 from . import tools
-from .llm_factory import active_engine_label, build_model, is_rate_limit, mock_enabled, provider_order
+from .llm_factory import active_engine_label, build_model, is_rate_limit, mock_enabled, provider_order, raise_if_error_content
 from .sandbox import validate
 
 Emit = Callable[[dict[str, Any]], None]
@@ -296,7 +296,7 @@ def _call_agno(build_agent: Callable[[Any], Any], prompt: str, emit: Emit, agent
     for i, provider in enumerate(order):
         try:
             t0 = time.perf_counter()
-            content = build_agent(build_model(provider)).run(prompt).content
+            content = raise_if_error_content(build_agent(build_model(provider)).run(prompt).content)
             ms = int((time.perf_counter() - t0) * 1000)
             counters.d["llm_calls"] += 1
             counters.d["llm_ms"] += ms
