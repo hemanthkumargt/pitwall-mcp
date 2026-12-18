@@ -34,6 +34,14 @@ Step 3 is the point. The judge does not ask a model whether the answer looks rig
 recomputes from the parquet fixtures and compares within tolerance. A confident wrong answer
 fails here.
 
+The HUD streams each stage as it happens, so the chain is visible rather than implied:
+
+![PitWall HUD — agent stream showing AST SAFE, sandboxed execution, and JUDGE VERIFIED, with the generated pandas script](docs/hud-verified-analysis.png)
+
+`Gateway → RaceStrategist → TelemetryCoder → ASTGuard → Sandbox → VerificationJudge`, ending in
+`JUDGE VERIFIED` with the generated script and its sandbox result shown in full. Nothing is
+hidden from the operator: the code that ran is the code on screen.
+
 ---
 
 ## Isolation boundary — what this does and does not give you
