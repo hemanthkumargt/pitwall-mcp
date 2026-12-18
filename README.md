@@ -76,6 +76,16 @@ assert analysis["execution"]["result"] is None
 # and that no directory listing leaked into the output
 ```
 
+The same case is reachable from the HUD — *Test Malicious AST Sandbox Escape* — and the refusal
+is specific rather than a generic failure:
+
+![PitWall HUD — the AST guard blocking os.listdir with three named violations, 0 ms execution time](docs/hud-blocked-escape.png)
+
+Three violations, each with a line number and a reason, and `BLOCKED · 0 ms exec`. The zero is
+the point: the guard rejected the script at parse time, so the sandbox was never asked to contain
+anything. The generated code is still shown in full — a block you cannot inspect is a block you
+cannot trust.
+
 ---
 
 ## What is verified, and what is not
