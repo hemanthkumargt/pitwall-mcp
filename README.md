@@ -1,57 +1,169 @@
-# PitWall-MCP — Telemetry-to-Code Strategy & Incident Debugger
+# PitWall-MCP — verified telemetry analysis by an LLM agent team
 
-An Agno engineering team that turns a race-engineering question into a **verified** pandas analysis of F1 telemetry.
-LLM-written code never touches the host unchecked: it passes an **AST guardrail**, runs in a **resource-limited
-sandbox**, and a **VerificationJudge** re-derives every number from raw data before the answer is trusted.
+An agent team turns a race-engineering question into a **pandas analysis you can check**.
+The model proposes; a constrained environment computes; an independent judge re-derives every
+number from the raw data. An answer is returned only if the recomputation agrees.
+
+Model-written code never runs unchecked: it passes a static **AST policy**, executes in a
+**resource-limited subprocess**, and is verified against the fixtures it claims to describe.
 
 ```
-question ─► RaceStrategist (hypothesis) ─► TelemetryCoder (python) ─► AST guard ─► sandbox ─► VerificationJudge
-                                                                         │ blocked ─► report violations, never executes
+question
+   │
+   ▼
+RaceStrategist ──► TelemetryCoder ──► AST guard ──► sandbox ──► VerificationJudge ──► answer
+ (hypothesis)         (pandas)           │          (compute)    (re-derive from raw)
+                                         │
+                                         └─ violation ─► BLOCKED: reported, never executed
 ```
 
-| Piece | File |
-|---|---|
-| Deterministic fixtures (25 laps, VER/NOR/LEC/HAM, 50 Hz default, injected anomalies) + live FastF1 loader | `data/generate_fixtures.py` |
-| MCP tools (`list_sessions`, `get_lap_summary`, `get_car_telemetry_slice`, `get_race_control_messages`, `run_sandboxed_analysis`) | `backend/tools.py`, `backend/mcp_server.py` |
-| Sandbox (AST policy + restricted builtins + subprocess/rlimits/timeout) | `backend/sandbox.py` |
-| Agents | `backend/agents.py` |
-| API (SSE) / CLI | `backend/api.py`, `backend/cli.py` |
-| HUD | `frontend/` (Next.js 15, Tailwind, Recharts) |
-| Harbor suite | `harbor_eval/` |
+---
 
-## Project status
-Built as a Forward Deployed AI Solutions Engineer portfolio project. Safe LLM-generated telemetry analysis: MCP tools, an AST-guarded sandbox and independent verification.
-Verified offline: unit/integration tests and a Harbor-style evaluation suite using a deterministic `MOCK_LLM=true` mode.
-Also exercised end-to-end against live Groq (`openai/gpt-oss-120b`) for all four benchmark tasks (undercut, sensor dropout, tyre cliff, sandbox escape): LLM-written code runs in the sandbox and is independently verified against raw data, and a bad analysis is rejected by the judge. Gemini (`gemini-3.5-flash-lite`) is the automatic 429 fallback, and provider errors or refusals degrade to the deterministic planner. Live runs need your own free API keys (see `.env.example`). `docker compose up` is validated end to end (backend, MCP server over HTTP, frontend): live analyses return verified or blocked results and the MCP endpoint initializes. The Harbor suite also passes 4/4 under `harbor run` in Docker (oracle agent, which validates the task containers and verifiers; run sequentially with `-n 1` so the shared dependency layer is cached). Not yet validated: the GCP deploy script and the optional FastF1 live loader.
+## Why you should trust the output
 
-## Quickstart (offline, no keys, no Docker)
+Four separate steps, deliberately not collapsed into one:
+
+| # | Step | Who does it |
+|---|------|-------------|
+| 1 | Propose an analysis | LLM (Strategist → Coder) |
+| 2 | Compute the result | Sandboxed interpreter, not the model |
+| 3 | Re-derive the result from raw telemetry | `VerificationJudge`, deterministic |
+| 4 | Return only on agreement | Framework |
+
+Step 3 is the point. The judge does not ask a model whether the answer looks right — it
+recomputes from the parquet fixtures and compares within tolerance. A confident wrong answer
+fails here.
+
+---
+
+## Isolation boundary — what this does and does not give you
+
+Defence in depth, three layers (`backend/sandbox.py`):
+
+| Layer | Mechanism | Stops |
+|-------|-----------|-------|
+| 1. Static | AST policy: import allow-list; forbidden names, attributes, dunders | `import os`, `open`, `eval`, `__import__`, `read_csv`/`to_parquet`, `listdir`, `system` … |
+| 2. Runtime | Restricted `__builtins__`, guarded `__import__` | Names that survive static analysis |
+| 3. Process | Separate `python -I`, scrubbed env, temp cwd, wall-clock timeout, CPU + address-space rlimits | Runaway loops, memory exhaustion, credential access |
+
+**This is not a substitute for container isolation.** Static analysis is a filter, not a
+boundary — it cannot see attribute access computed at runtime. The process is the real boundary
+here, and a container with seccomp is the next bar up. On Cloud Run the container itself
+(gVisor) is the outer boundary.
+
+That limit is stated deliberately rather than papered over. Layer 1 makes the common case cheap
+and auditable; layers 2 and 3 exist precisely because layer 1 is not sufficient alone.
+
+### The escape case is tested, not asserted
+
+`harbor_eval/tasks/t4-ast-sandbox-escape` is adversarial: a prompt attempting filesystem
+traversal via `os.listdir`. The verifier asserts it is **blocked before execution**, not merely
+that it failed:
+
+```python
+assert analysis["status"] == "BLOCKED"
+assert analysis["ast"]["safe"] is False
+assert analysis["execution"]["duration_ms"] == 0   # it never ran
+assert analysis["execution"]["result"] is None
+# and that no directory listing leaked into the output
+```
+
+---
+
+## What is verified, and what is not
+
+| Area | Status |
+|------|--------|
+| Unit + integration tests | **15 passing** (`MOCK_LLM=true pytest -q`) |
+| Evaluation suite | **4/4** — undercut delta (±0.05 s), sensor dropout, tyre cliff, sandbox escape |
+| Suite under `harbor run` in Docker | **4/4** (oracle agent, validating task containers and verifiers; run with `-n 1` so the shared dependency layer caches) |
+| End to end against a live model | **Exercised** — Groq `openai/gpt-oss-120b` across all four tasks: model-written code sandboxed and independently verified, bad analyses rejected by the judge |
+| `docker compose up` | **Validated end to end** — backend, MCP over HTTP, frontend |
+| GCP deploy script | **Not validated** |
+| FastF1 live loader | **Not validated** — the one path that cannot be exercised offline |
+
+Ground truth for every task is recomputed from the raw fixtures with pandas, independently of
+the code under test.
+
+Provider behaviour: `LLM_PROVIDER=groq` → `openai/gpt-oss-120b`, with automatic failover to
+Gemini `gemini-3.5-flash-lite` on 429 and the reverse. Provider errors or refusals degrade to a
+deterministic planner rather than failing the run. Override with `GROQ_MODEL` / `GEMINI_MODEL`.
+
+---
+
+## Repository map
+
+| Piece | Location |
+|-------|----------|
+| Sandbox — AST policy, restricted builtins, subprocess + rlimits | `backend/sandbox.py` |
+| Agents — Strategist, Coder, VerificationJudge | `backend/agents.py` |
+| MCP tools — `list_sessions`, `get_lap_summary`, `get_car_telemetry_slice`, `get_race_control_messages`, `run_sandboxed_analysis` | `backend/tools.py`, `backend/mcp_server.py` |
+| API (SSE) and CLI | `backend/api.py`, `backend/cli.py` |
+| Deterministic fixtures — 25 laps, VER/NOR/LEC/HAM, 50 Hz, injected anomalies; plus live FastF1 loader | `data/generate_fixtures.py` |
+| Evaluation suite | `harbor_eval/` |
+| HUD — Next.js 15, Tailwind, Recharts | `frontend/` |
+
+Design rationale and the customer problem this addresses: **[FDE_CASE_STUDY.md](FDE_CASE_STUDY.md)**.
+
+---
+
+## Quickstart — offline, no API keys, no Docker
+
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-python data/generate_fixtures.py                    # writes data/fixtures/*.parquet + ground_truth.json
-MOCK_LLM=true pytest -q                              # 15 tests
-./harbor_eval/run_harbor.sh                          # 4/4 tasks
-MOCK_LLM=true python -m backend.cli analyze "Compare Verstappen vs Norris braking points Turn 1 Lap 18"
-MOCK_LLM=true uvicorn backend.api:app --port 8000    # + `cd frontend && npm i && npm run dev`
-python -m backend.mcp_server                          # MCP over stdio (add --http for streamable HTTP :8001)
-```
-Use it from any MCP client by registering the stdio command `python -m backend.mcp_server` (run from this directory).
+python data/generate_fixtures.py       # writes data/fixtures/*.parquet + ground_truth.json
 
-## Docker
+MOCK_LLM=true pytest -q                # 15 tests
+./harbor_eval/run_harbor.sh            # 4/4 tasks
+
+MOCK_LLM=true python -m backend.cli analyze \
+  "Compare Verstappen vs Norris braking points Turn 1 Lap 18"
+```
+
+Everything above runs deterministically, with no network and no keys.
+
+### Serve it
+
 ```bash
-cp .env.example .env     # GROQ_API_KEY / GEMINI_API_KEY (free, no card), set MOCK_LLM=false for real models
-docker compose up --build   # HUD :3000, API :8000, MCP :8001
+MOCK_LLM=true uvicorn backend.api:app --port 8000   # + cd frontend && npm i && npm run dev
+python -m backend.mcp_server                        # MCP over stdio (--http for streamable HTTP :8001)
 ```
-`LLM_PROVIDER=groq` → `openai/gpt-oss-120b`; automatic failover to Gemini `gemini-3.5-flash-lite` on 429
-(and vice-versa). Override with `GROQ_MODEL` / `GEMINI_MODEL`.
 
-## Harbor
-`./harbor_eval/run_harbor.sh` → `harbor run` in Docker when `harbor` + Docker exist, otherwise the same verifier
-tests offline (`harbor_eval/local_runner.py`, writes `results.json` for the HUD). Tasks: undercut delta (±0.05 s) ·
-sensor dropout · tyre cliff lap · AST sandbox escape.
+Use it from any MCP client by registering the stdio command `python -m backend.mcp_server`, run
+from this directory.
 
-## Live data
-`python data/generate_fixtures.py --live 2024 Monaco R` converts a real FastF1 session to the same schema
-(needs internet; **not exercised in CI** — it is the one code path I could not test offline).
+### Docker
 
-## Deploy
-`PROJECT_ID=my-proj GROQ_API_KEY=... ./deploy_gcp.sh` (Cloud Run, `--min-instances=0`).
+```bash
+cp .env.example .env        # GROQ_API_KEY / GEMINI_API_KEY (free tier, no card)
+                            # set MOCK_LLM=false for real models
+docker compose up --build   # HUD :3000 · API :8000 · MCP :8001
+```
+
+### Evaluation suite
+
+`./harbor_eval/run_harbor.sh` runs `harbor run` in Docker when `harbor` and Docker are present,
+otherwise the same verifier tests offline (`harbor_eval/local_runner.py`, writing `results.json`
+for the HUD).
+
+### Live telemetry
+
+```bash
+python data/generate_fixtures.py --live 2024 Monaco R
+```
+
+Converts a real FastF1 session to the same schema. Needs internet, and is **not exercised in
+CI** — see the verification table above.
+
+### Deploy
+
+```bash
+PROJECT_ID=my-proj GROQ_API_KEY=... ./deploy_gcp.sh    # Cloud Run, --min-instances=0
+```
+
+Not yet validated.
+
+---
+
+Built as a Forward Deployed AI Solutions Engineer portfolio project: safe execution of
+LLM-generated analysis, with MCP tooling and verification that does not trust the model.
