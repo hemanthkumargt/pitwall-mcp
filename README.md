@@ -19,6 +19,29 @@ RaceStrategist ──► TelemetryCoder ──► AST guard ──► sandbox �
 
 ---
 
+## The data is synthetic, and that is the point
+
+The session shipped in this repo — *Synthetic Grand Prix*, 25 laps, VER/NOR/LEC/HAM at 50 Hz —
+is **generated, not a real Grand Prix**. `data/generate_fixtures.py` builds it, and injects four
+anomalies whose exact values are written to `ground_truth.json`:
+
+| Injected | Where |
+|---|---|
+| Sensor dropout (NaN speed/throttle/rpm, 1.6 s) | NOR, lap 14 |
+| Thermal tyre cliff (+0.9 s step on a soft stint) | HAM, lap 19 |
+| ERS derating on the main straight | LEC, lap 22 |
+| Undercut (NOR pits lap 12, VER lap 14) | VER / NOR |
+
+This is deliberate, because the claim being made here is about **verification, not telemetry**.
+To show that the judge rejects a wrong answer, the right answer has to be known in advance — and
+on a real race weekend nobody knows it to four decimal places. Generated data with injected
+ground truth is what makes "the judge caught it" a testable statement instead of an assertion.
+
+A real-session path exists (`--live 2024 Monaco R`, via **FastF1**, not OpenF1) but is **not
+validated** — see the table below. Run it and you are on your own for ground truth.
+
+---
+
 ## Why you should trust the output
 
 Four separate steps, deliberately not collapsed into one:
